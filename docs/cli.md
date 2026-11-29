@@ -15,7 +15,8 @@ Use `editchain <command> --help` for all options.
 
 Every command accepts `--chain PATH` (default: `.editchain` in the current
 directory) and `--output human|json|jsonl` (default: `human`; alias: `--format`).
-Flags work before or after the command. JSONL writes one result, page or event
+With the optional CLI feature, `scan` also accepts [`--output parquet`](#native-parquet-for-spark-and-other-readers). Flags work
+before or after the command. JSONL writes one result, page or event
 per line; streaming JSON writes an array. Diagnostics go to stderr.
 
 Operation input accepts one JSON object, an array, or JSONL using the shared
@@ -89,6 +90,26 @@ Consumers must require both the final summary and successful exit before using
 the scan as complete. Frames and record encodings are validated, but referenced
 blobs are not loaded or audited. Run against a fixed capture and check that the
 source did not change during the scan; `scan` does not lock out appenders.
+
+### Native Parquet for Spark and other readers
+
+```sh
+editchain --chain /archive/project.chain scan --output parquet --output-file events.parquet
+# Binary stdout also works; check the exit status before using the file.
+editchain --chain /archive/project.chain scan --output parquet > other.parquet
+```
+
+Build the local CLI with `cargo build --release --locked -p editchain --features parquet`. The default CLI, engine and store do not depend on Arrow or Parquet. This feature is not in the published binary; its Apache Arrow/Parquet dependencies currently pull in `chrono`, which the repository dependency check rejects ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543)).
+
+`spark.read.parquet("/shared/events.parquet")` reads the embedded schema directly. No JSONL, schema inference, Python converter, index or running Spark service is needed to write it. `--output parquet` (alias `.parquet`) is **scan only**; `export` remains the lossless evidence archive.
+
+There is one row per distinct operation in native scan order, including `ChainStart`. IDs and record hashes are full strings. Nullable `item_id`, `recorder_id`, `session_id`, `turn_id`, `author_id`, `time_ms`, `sequence`, and `original_id` preserve missing observations. `parent_ids` and `cause_item_ids` are separate lists. `kind`, `action`, `category`, `status`, `file_id`, `repository_id`, and `commit_sha` expose selected kind-specific metadata. `link_from` is a struct and `link_to` is a list of structs (`kind`, `id`, nullable `repository`); Git endpoint IDs are full OIDs. Missing lists are null, recorded empty lists are empty. Unsigned 64-bit counts, positions and milliseconds are lossless Parquet `UINT_64` (Spark reads these as `decimal(20,0)`); for ordinary wall times use `timestamp_millis(try_cast(time_ms as bigint))`.
+
+`source_node`, `source_boot`, and `source_seq` retain the recorded producer position where present. `stored_provider`, `native_sessions`, `source_path`, and `source_line` come from an Original itself. The CLI does **not** guess a physical transcript path or interpret a particular importer's sequence convention. Applications can join an external source map where available.
+
+`binary_bytes` is the exact encoded record length. `payloads` is a list of `(field, storage, byte_length, preview)` structs. Unlike text/JSON scans, **both Parquet preview limits default to zero** (null previews). Explicit `--preview-bytes N` and `--original-preview-bytes N` include bounded inline **binary** previews; blob contents are never fetched. Identifiers, native session names and paths can still be sensitive. This versioned analytics table is not a serialization of every operation field and is not replayable.
+
+Row groups are written incrementally with Snappy compression. A successful footer contains `editchain.scan.schema=1`, `editchain.scan.accepted`, `editchain.scan.duplicates`, and `editchain.scan.binary_bytes`. Empty chains have the same schema with zero rows. The normal scan's duplicate, conflict, framing and incomplete-tail checks apply. `--output-file` stages next to the destination and publishes only after success, never replacing an existing file or writing inside the input chain. Shell redirection can leave partial bytes on failure; do not use those as a snapshot.
 
 ## Migrating existing chains
 

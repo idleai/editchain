@@ -24,7 +24,7 @@ use serde_json::json;
 
 use cancellation::Cancellation;
 use error::{Failure, Result};
-use output::{Format, Output};
+use output::{Format, Output, ResultFormat};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -46,7 +46,7 @@ struct Cli {
         value_enum,
         default_value = "human"
     )]
-    output: Format,
+    output: ResultFormat,
     #[command(subcommand)]
     command: Command,
 }
@@ -131,10 +131,7 @@ pub(crate) fn run() -> ExitCode {
             return report(&Failure::new(1, error.to_string()));
         }
     }
-    let mut output = Output::new(cli.output);
-    let result = execute(cli, &mut output, &cancellation);
-    let finished = output.finish();
-    match result.and(finished) {
+    match dispatch(cli, &cancellation) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.code == 0 && !may_close_result_pipe => report(&Failure::new(
             1,
@@ -142,6 +139,23 @@ pub(crate) fn run() -> ExitCode {
         )),
         Err(error) => report(&error),
     }
+}
+
+fn dispatch(cli: Cli, cancellation: &Cancellation) -> Result<()> {
+    let format = match cli.output {
+        ResultFormat::Human => Format::Human,
+        ResultFormat::Json => Format::Json,
+        ResultFormat::Jsonl => Format::Jsonl,
+        ResultFormat::Parquet => {
+            if let Command::Scan(args) = &cli.command {
+                return scan::run_parquet(&cli.chain, args, cancellation);
+            }
+            return Err(Failure::input("--output parquet is only supported by scan"));
+        }
+    };
+    let mut output = Output::new(format);
+    let result = execute(cli, &mut output, cancellation);
+    result.and(output.finish())
 }
 
 fn report(error: &Failure) -> ExitCode {

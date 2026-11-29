@@ -14,6 +14,9 @@ categories.workspace = true
 [lints]
 workspace = true
 
+[features]
+parquet = ["dep:arrow-schema", "dep:parquet", "dep:serde_arrow", "dep:serde_bytes", "dep:tempfile"]
+
 [dependencies]
 editchain-cli-support = { registry = "idle-editchain", version = "0.1.8", path = "../editchain-cli-support" }
 editchain-engine = { registry = "idle-editchain", version = "0.1.8", path = "../editchain-engine" }
@@ -25,6 +28,11 @@ clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3.5", features = ["termination"] }
 serde.workspace = true
 serde_json.workspace = true
+arrow-schema = { version = "60.2", optional = true }
+parquet = { version = "60.2", default-features = false, features = ["arrow", "snap"], optional = true }
+serde_arrow = { version = "0.15.1", features = ["arrow-60"], optional = true }
+serde_bytes = { version = "0.11", optional = true }
+tempfile = { version = "3", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

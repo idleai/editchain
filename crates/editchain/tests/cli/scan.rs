@@ -3,6 +3,38 @@
 use super::*;
 use editchain_engine::activity::{ItemId, Kind, Note, NoteKind, Operation, Original};
 
+#[cfg(feature = "parquet")]
+#[path = "scan/parquet.rs"]
+mod parquet_output;
+
+#[cfg(not(feature = "parquet"))]
+#[test]
+fn lean_cli_explains_how_to_enable_parquet_without_creating_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let chain = temp.path().join("chain");
+    let file = temp.path().join("events.parquet");
+    let output = run(
+        &chain,
+        &[
+            "scan",
+            "--output",
+            "parquet",
+            "--output-file",
+            file.to_str().unwrap(),
+        ],
+        b"",
+        2,
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--features parquet"),
+        "report the missing build feature"
+    );
+    assert!(
+        !chain.exists() && !file.exists(),
+        "unavailable formats never mutate the chain or destination"
+    );
+}
+
 fn at<'a>(value: &'a Value, path: &str) -> &'a Value {
     value.pointer(path).unwrap()
 }
