@@ -585,7 +585,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "editchain"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "blake3",
  "clap",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "editchain-cli-support"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "clap",
  "serde",
@@ -613,7 +613,7 @@ dependencies = [
 
 [[package]]
 name = "editchain-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "blake3",
  "postcard",
@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "editchain-engine"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "blake3",
  "editchain-core",
@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "editchain-git"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "editchain-core",
  "gix",
@@ -647,7 +647,7 @@ dependencies = [
 
 [[package]]
 name = "editchain-index"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "blake3",
  "editchain-core",
@@ -660,7 +660,7 @@ dependencies = [
 
 [[package]]
 name = "editchain-index-pages"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "blake3",
  "ciborium",
@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "editchain-store"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "blake3",
  "crc",
@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "editchain-sync"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64",
  "blake3",
