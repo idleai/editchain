@@ -6,6 +6,19 @@ use serde::Serialize;
 use serde_json::Value;
 use std::io::{self, Write};
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub(super) enum ResultFormat {
+    /// Indented text with readable byte buffers.
+    Human,
+    /// Pretty JSON, using an array for streams.
+    Json,
+    /// One compact JSON value per line.
+    Jsonl,
+    /// Versioned columnar table (scan only; requires the parquet build feature).
+    #[value(alias = ".parquet")]
+    Parquet,
+}
+
 pub(crate) fn diagnostic(message: &str) -> io::Result<()> {
     writeln!(io::stderr().lock(), "editchain: {message}")
 }
