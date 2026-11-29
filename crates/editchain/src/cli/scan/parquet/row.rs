@@ -4,17 +4,52 @@ use editchain_engine::{
     activity::{Entity, Kind, Operation},
     Op, OpKind, Payload,
 };
-use serde::{Deserialize, Serialize};
-use serde_bytes::ByteBuf;
+use parquet2::{
+    error::Result as ParquetResult,
+    schema::{types::ParquetType, Repetition},
+};
 
 use super::super::{byte_length, unsupported_schema, Args, Failure, Result};
+use super::column::{Column, Field, Levels};
 
-#[derive(Debug, Deserialize, Serialize)]
-struct Endpoint {
+macro_rules! record {
+    ($vis:vis struct $name:ident, $columns:ident { $($field:ident: $ty:ty,)+ }) => {
+        #[derive(Default)]
+        $vis struct $name { $($field: $ty,)+ }
+
+        #[derive(Default)]
+        $vis struct $columns { $($field: <$ty as Field>::Columns,)+ }
+
+        impl $name {
+            pub(super) fn fields() -> ParquetResult<Vec<ParquetType>> {
+                Ok(vec![$(<$ty>::schema(stringify!($field), Repetition::Required)?,)+])
+            }
+        }
+
+        impl Field for $name {
+            type Columns = $columns;
+
+            fn schema(name: &str, repetition: Repetition) -> ParquetResult<ParquetType> {
+                Ok(ParquetType::from_group(name.into(), repetition, None, None, Self::fields()?, None))
+            }
+
+            fn push(columns: &mut $columns, value: Option<&Self>, levels: Levels) -> ParquetResult<()> {
+                $(<$ty as Field>::push(&mut columns.$field, value.map(|row| &row.$field), levels)?;)+
+                Ok(())
+            }
+
+            fn leaves(columns: $columns, output: &mut Vec<Column>) {
+                $(<$ty>::leaves(columns.$field, output);)+
+            }
+        }
+    };
+}
+
+record! { struct Endpoint, EndpointColumns {
     kind: String,
     id: String,
     repository: Option<String>,
-}
+} }
 
 impl From<&Entity> for Endpoint {
     fn from(entity: &Entity) -> Self {
@@ -33,17 +68,16 @@ impl From<&Entity> for Endpoint {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-struct PayloadField {
+record! { struct PayloadField, PayloadColumns {
     field: String,
     storage: String,
     byte_length: u64,
-    preview: Option<ByteBuf>,
-}
+    preview: Option<Box<[u8]>>,
+} }
 
 impl PayloadField {
     fn inline(field: String, bytes: &[u8], limit: usize) -> Self {
-        let preview = (limit > 0).then(|| ByteBuf::from(bytes.get(..limit).unwrap_or(bytes)));
+        let preview = (limit > 0).then(|| Box::from(bytes.get(..limit).unwrap_or(bytes)));
         Self {
             field,
             storage: "Inline".into(),
@@ -67,8 +101,7 @@ impl PayloadField {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
-pub(super) struct Row {
+record! { pub(super) struct Row, RowColumns {
     op_id: String,
     record_hash: String,
     binary_bytes: u64,
@@ -99,7 +132,7 @@ pub(super) struct Row {
     link_from: Option<Endpoint>,
     link_to: Option<Vec<Endpoint>>,
     payloads: Vec<PayloadField>,
-}
+} }
 
 impl Row {
     pub(super) fn new(op: &Op, hash: [u8; 32], length: u64, args: &Args) -> Result<Self> {

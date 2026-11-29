@@ -99,7 +99,7 @@ editchain --chain /archive/project.chain scan --output parquet --output-file eve
 editchain --chain /archive/project.chain scan --output parquet > other.parquet
 ```
 
-Build the local CLI with `cargo build --release --locked -p editchain --features parquet`. The default CLI, engine and store do not depend on Arrow or Parquet. This feature is not in the published binary; its Apache Arrow/Parquet dependencies currently pull in `chrono`, which the repository dependency check rejects ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543)).
+Build the local CLI with `cargo build --release --locked -p editchain --features parquet`. The published binary does not enable this feature. The default CLI, engine and store do not depend on Parquet; the optional writer does not require Arrow.
 
 `spark.read.parquet("/shared/events.parquet")` reads the embedded schema directly. No JSONL, schema inference, Python converter, index or running Spark service is needed to write it. `--output parquet` (alias `.parquet`) is **scan only**; `export` remains the lossless evidence archive.
 

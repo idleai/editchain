@@ -1,27 +1,23 @@
 //! A single typed analytics table. Only a complete native scan gets a footer.
 
+mod column;
 mod row;
 
 use std::{
     io::{self, IsTerminal, Write},
     path::Path,
-    sync::Arc,
 };
 
-use arrow_schema::{FieldRef, Schema};
-use parquet::{
-    arrow::ArrowWriter,
-    basic::Compression,
-    file::{metadata::KeyValue, properties::WriterProperties},
-};
-use serde_arrow::{
-    schema::{SchemaLike, TracingOptions},
-    ArrayBuilder,
+use parquet2::{
+    compression::CompressionOptions,
+    metadata::{KeyValue, SchemaDescriptor},
+    write::{Compressor, DynIter, DynStreamingIterator, FileWriter, Version, WriteOptions},
 };
 use tempfile::NamedTempFile;
 
 use super::{require_chain, visit, Args, Cancellation, Failure, Result};
-use row::Row;
+use column::{Field, Levels};
+use row::{Row, RowColumns};
 
 pub(in crate::cli) fn run(chain: &Path, args: &Args, cancellation: &Cancellation) -> Result<()> {
     require_chain(chain)?;
@@ -60,51 +56,62 @@ fn write(
     cancellation: &Cancellation,
     sink: impl Write + Send,
 ) -> Result<()> {
-    let options = TracingOptions::default()
-        .strings_as_large_utf8(false)
-        .sequence_as_large_list(false)
-        .bytes_as_large_binary(false);
-    let fields = Vec::<FieldRef>::from_type::<Row>(options).map_err(failure)?;
-    let mut batch = ArrayBuilder::from_arrow(&fields).map_err(failure)?;
-    let props = WriterProperties::builder()
-        .set_compression(Compression::SNAPPY)
-        .build();
-    let mut writer =
-        ArrowWriter::try_new(sink, Arc::new(Schema::new(fields)), Some(props)).map_err(failure)?;
+    let schema = SchemaDescriptor::new("arrow_schema".into(), Row::fields().map_err(failure)?);
+    let options = WriteOptions {
+        version: Version::V1,
+        write_statistics: false,
+    };
+    let mut writer = FileWriter::new(sink, schema.clone(), options, Some("editchain".into()));
+    let mut batch = RowColumns::default();
     let mut rows = 0_usize;
     let mut bytes = 0_u64;
     let scan = visit(chain, cancellation, |operation, hash, length| {
-        batch
-            .push(Row::new(&operation, hash, length, args)?)
-            .map_err(failure)?;
+        let row = Row::new(&operation, hash, length, args)?;
+        Row::push(&mut batch, Some(&row), Levels::default()).map_err(failure)?;
         rows = rows.saturating_add(1);
         bytes = bytes.saturating_add(length);
         if rows >= 8192 || bytes >= 16 * 1024 * 1024 {
-            flush(&mut writer, &mut batch)?;
+            flush(&mut writer, &schema, &mut batch, rows)?;
             rows = 0;
             bytes = 0;
         }
         Ok(())
     })?;
     if rows != 0 {
-        flush(&mut writer, &mut batch)?;
+        flush(&mut writer, &schema, &mut batch, rows)?;
     }
     cancellation.check(chain)?;
-    for (name, value) in [
+    let metadata = [
         ("editchain.scan.schema", "1".to_owned()),
         ("editchain.scan.accepted", scan.identities.len().to_string()),
         ("editchain.scan.duplicates", scan.duplicates.to_string()),
         ("editchain.scan.binary_bytes", scan.binary_bytes.to_string()),
-    ] {
-        writer.append_key_value_metadata(KeyValue::new(name.to_owned(), value));
-    }
-    let _footer = writer.close().map_err(failure)?;
+    ]
+    .into_iter()
+    .map(|(name, value)| KeyValue::new(name.into(), value))
+    .collect();
+    let _size = writer.end(Some(metadata)).map_err(failure)?;
     Ok(())
 }
 
-fn flush(writer: &mut ArrowWriter<impl Write + Send>, batch: &mut ArrayBuilder) -> Result<()> {
-    writer
-        .write(&batch.to_record_batch().map_err(failure)?)
-        .map_err(failure)?;
-    writer.flush().map_err(failure)
+fn flush(
+    writer: &mut FileWriter<impl Write>,
+    schema: &SchemaDescriptor,
+    batch: &mut RowColumns,
+    rows: usize,
+) -> Result<()> {
+    let mut columns = Vec::with_capacity(schema.columns().len());
+    Row::leaves(std::mem::take(batch), &mut columns);
+    let chunks = columns
+        .into_iter()
+        .zip(schema.columns())
+        .map(|(column, descriptor)| {
+            let page = column.page(&descriptor.descriptor, rows);
+            Ok(DynStreamingIterator::new(Compressor::new(
+                std::iter::once(page),
+                CompressionOptions::Snappy,
+                Vec::new(),
+            )))
+        });
+    writer.write(DynIter::new(chunks)).map_err(failure)
 }
