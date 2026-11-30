@@ -26,7 +26,10 @@ env:
 jobs:
   preflight:
     name: Preflight
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.IDLE_LINUX_RUNNER || github.event_name != 'pull_request' && (vars.IDLE_BACKGROUND_RUNNER || 'idle-background-linux-x64') || 'ubuntu-24.04' }}
+    runs-on: &linux_ci >-
+      ${{ !inputs.revision && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository ||
+           github.ref_type == 'branch' && contains(fromJSON('["push","workflow_dispatch","schedule"]'), github.event_name))
+          && vars.IDLE_LINUX_RUNNER || vars.IDLE_HOSTED_LINUX_RUNNER }}
     defaults:
       run:
         working-directory: editchain
@@ -45,7 +48,7 @@ jobs:
 
   lint:
     needs: preflight
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.IDLE_LINUX_RUNNER || github.event_name != 'pull_request' && (vars.IDLE_BACKGROUND_RUNNER || 'idle-background-linux-x64') || 'ubuntu-24.04' }}
+    runs-on: *linux_ci
     defaults:
       run:
         working-directory: editchain
@@ -68,6 +71,7 @@ jobs:
           rustup component add clippy rustfmt
 
       - name: Cache Cargo registry and target
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -89,7 +93,7 @@ jobs:
     name: CI required
     if: always()
     needs: [preflight, lint]
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.IDLE_LINUX_RUNNER || github.event_name != 'pull_request' && (vars.IDLE_BACKGROUND_RUNNER || 'idle-background-linux-x64') || 'ubuntu-24.04' }}
+    runs-on: *linux_ci
     permissions:
       contents: read
       actions: read
