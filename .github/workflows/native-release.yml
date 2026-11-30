@@ -41,7 +41,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.all_platforms && '["linux-x64","darwin-x64","darwin-arm64","win32-x64"]' || '["linux-x64"]') }}
-    runs-on: ${{ matrix.platform == 'linux-x64' && (vars.IDLE_BACKGROUND_RUNNER || 'idle-background-linux-x64') || matrix.platform == 'darwin-x64' && 'macos-15-intel' || matrix.platform == 'darwin-arm64' && 'macos-15' || 'windows-2022' }}
+    runs-on: ${{ matrix.platform == 'linux-x64' && vars.IDLE_HOSTED_LINUX_RUNNER || fromJSON('{"darwin-x64":"macos-15-intel","darwin-arm64":"macos-15","win32-x64":"windows-2022"}')[matrix.platform] }}
     container: ${{ matrix.platform == 'linux-x64' && 'ubuntu:22.04' || '' }}
     defaults:
       run:
@@ -94,7 +94,7 @@ jobs:
   publish:
     if: (inputs.publish || github.event_name == 'push') && (inputs.tag != '' || github.ref_type == 'tag')
     needs: build
-    runs-on: ${{ vars.IDLE_BACKGROUND_RUNNER || 'idle-background-linux-x64' }}
+    runs-on: ${{ vars.IDLE_HOSTED_LINUX_RUNNER }}
     permissions:
       contents: write
     defaults:
