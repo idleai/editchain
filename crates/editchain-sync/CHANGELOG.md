@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.10](https://github.com/idleai/editchain/compare/editchain-sync-v0.1.9...editchain-sync-v0.1.10) - 2026-12-28
+
+### Other
+
+- update Cargo.lock dependencies
+
 ## [0.1.7](https://github.com/idleai/editchain/compare/editchain-sync-v0.1.6...editchain-sync-v0.1.7) - 2026-10-25
 
 ### Other
