@@ -17,6 +17,16 @@ The [Release workflow](../.github/workflows/release.yml) starts after successful
 3. Crate archives, Cargo index entries and native bundles publish from that
    verified commit.
 
+GitHub Actions reports `CI required` on the verified commit. The promotion
+job requests an OIDC token for the private `idle-release` GitHub App. Set the
+repository variable `IDLE_RELEASE_CLIENT_ID` to its client ID and trust
+`.github/workflows/release.yml` on `main` for `workflow_run` and
+`workflow_dispatch`. The App needs Contents write access and an exception
+to the pull request rule only. CI still runs on its pushes, and the resulting
+run cannot start another automatic release. To test authentication without
+checking out code or publishing, dispatch **Release** on `main` with
+`check_access` selected.
+
 Promotion uses a normal push. If newer work reaches `main` before the version
 commit, the old run finishes successfully with publication skipped. It creates
 no release tags, archives, index entries or native bundles. This also covers a

@@ -5,7 +5,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
@@ -58,17 +57,21 @@ class ReleasePreparationTests(unittest.TestCase):
             AUTOMATION.prepare(source or self.source)
             return output.call_args.args[1]
 
-    def promote(self, revision, *, verified=True, before_push=None, reject_push=False):
+    def promote(self, revision, *, verified=True, before_push=None, reject_push=False, push_token="app-token"):
         checks = []
         original = subprocess.run
         injected = False
 
         def run(arguments, **options):
             nonlocal injected
+            environment = options.get("env", os.environ)
+            self.assertNotIn("RELEASE_PUSH_TOKEN", environment)
+            is_push = arguments[:3] == ["git", "push", "origin"]
+            self.assertEqual(environment["GH_TOKEN"], "app-token" if is_push else "actions-token")
             if arguments[:2] == ["gh", "api"]:
                 checks.append(json.loads(options["input"]))
                 return subprocess.CompletedProcess(arguments, 0)
-            if arguments[:3] == ["git", "push", "origin"] and not injected:
+            if is_push and not injected:
                 injected = True
                 if before_push:
                     before_push()
@@ -76,7 +79,8 @@ class ReleasePreparationTests(unittest.TestCase):
                     raise subprocess.CalledProcessError(1, arguments)
             return original(arguments, **options)
 
-        environment = {"VERIFIED_RELEASE_REVISION": revision if verified else "",
+        environment = {"GH_TOKEN": "actions-token", "RELEASE_PUSH_TOKEN": push_token,
+                       "VERIFIED_RELEASE_REVISION": revision if verified else "",
                        "GITHUB_REPOSITORY": "fixture/repo", "GITHUB_RUN_ID": "123"}
         with contextlib.chdir(self.checkout), patch.dict(os.environ, environment), \
                 patch.object(AUTOMATION.subprocess, "run", side_effect=run), \
@@ -97,6 +101,12 @@ class ReleasePreparationTests(unittest.TestCase):
         self.assertEqual(self.publish, "true")
         self.promote(revision)
         self.assertEqual(self.run_git(self.remote, "rev-parse", "main"), revision)
+
+    def test_missing_app_token_cannot_fall_back_to_the_workflow_token(self):
+        revision = self.prepare()
+        with self.assertRaisesRegex(ValueError, "release App token"):
+            self.promote(revision, push_token="")
+        self.assertEqual(self.run_git(self.remote, "rev-parse", "main"), self.source)
 
     def test_unverified_release_does_not_advance_main(self):
         revision = self.prepare()
@@ -240,15 +250,22 @@ class ReleasePreparationTests(unittest.TestCase):
 class ReleaseWorkflowTests(unittest.TestCase):
     def test_every_publication_step_requires_successful_promotion(self):
         workflow = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text()
-        publish = workflow.split("\n  publish:\n", 1)[1].split("\n  artifacts:\n", 1)[0]
-        steps = re.split(r"(?m)^      - ", publish)
-        promotion = next(index for index, step in enumerate(steps)
-                         if step.startswith("name: Promote the verified version commit"))
-        self.assertIn("\n        id: promote\n", steps[promotion])
-        self.assertGreater(len(steps[promotion + 1:]), 0)
-        for step in steps[promotion + 1:]:
-            with self.subTest(step=step.splitlines()[0]):
-                self.assertIn("\n        if: steps.promote.outputs.publish == 'true'\n", step)
+        before, rest = workflow.split("\n  promote:\n", 1)
+        promote, publish = rest.split("\n  publish:\n", 1)
+        self.assertIn("github.event.workflow_run.actor.login != 'idle-release[bot]'", before)
+        self.assertIn("    needs: [prepare, verify]\n", promote)
+        self.assertIn("      publish: ${{ steps.promote.outputs.publish }}", promote)
+        self.assertIn("          RELEASE_PUSH_TOKEN: ${{ steps.release-app.outputs.token }}", promote)
+        self.assertIn("      id-token: write", promote)
+        access, prepare = before.split("\n  prepare:\n", 1)
+        self.assertIn("&& inputs.check_access", access)
+        self.assertIn("&& !inputs.check_access", prepare)
+        self.assertNotIn("actions/checkout", access)
+        self.assertIn("      - *release-token", promote)
+        self.assertNotIn("id-token: write", prepare + publish)
+        self.assertTrue(publish.startswith("    needs: [prepare, verify, promote]\n"
+                                           "    if: needs.promote.outputs.publish == 'true'\n"))
+        self.assertIn("uses: release-plz/action@", publish)
 
 
 if __name__ == "__main__":

@@ -87,6 +87,8 @@ def promotion_status(source, revision):
 
 def promote(source, revision):
     """Advance main only after the reusable CI workflow verifies this commit."""
+    # Keep the App credential out of check reporting and repository inspection.
+    push_token = os.environ.pop("RELEASE_PUSH_TOKEN", "")
     if not all(re.fullmatch(r"[0-9a-f]{40}", value) for value in (source, revision)):
         raise ValueError("release revisions must be full commit IDs")
     if os.environ.get("VERIFIED_RELEASE_REVISION") != revision:
@@ -100,6 +102,8 @@ def promote(source, revision):
         print("A newer main commit superseded this release; publication is skipped")
         output("publish", "false")
         return
+    if status == "pending" and not push_token:
+        raise ValueError("release promotion requires the release App token")
     repository = os.environ["GITHUB_REPOSITORY"]
     run_id = os.environ["GITHUB_RUN_ID"]
     check = {"name": "CI required", "head_sha": revision,
@@ -112,7 +116,8 @@ def promote(source, revision):
     if status == "pending":
         # A concurrent main update rejects this normal push. Never rewrite main.
         try:
-            subprocess.run(["git", "push", "origin", f"{revision}:refs/heads/main"], check=True)
+            subprocess.run(["git", "push", "origin", f"{revision}:refs/heads/main"],
+                           env={**os.environ, "GH_TOKEN": push_token}, check=True)
         except subprocess.CalledProcessError:
             status = promotion_status(source, revision)
             if status == "pending":
