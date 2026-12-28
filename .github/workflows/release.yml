@@ -5,6 +5,11 @@ on:
     branches: [main]
     types: [completed]
   workflow_dispatch:
+    inputs:
+      check_access:
+        description: Test release App access without preparing or publishing a release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,10 +19,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check-access:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.check_access
+    runs-on: ${{ vars.IDLE_HOSTED_LINUX_RUNNER }}
+    permissions:
+      id-token: write
+    steps:
+      - &release-token
+        name: Authenticate idle-release for this repository
+        id: release-app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.IDLE_RELEASE_CLIENT_ID }}
+          permission-contents: write
+
   prepare:
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.check_access) ||
       (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.actor.login != 'idle-release[bot]' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ${{ vars.IDLE_HOSTED_LINUX_RUNNER }}
@@ -56,13 +76,40 @@ jobs:
     with:
       revision: ${{ needs.prepare.outputs.revision }}
 
-  publish:
+  promote:
     needs: [prepare, verify]
+    runs-on: ${{ vars.IDLE_HOSTED_LINUX_RUNNER }}
+    permissions:
+      contents: read
+      checks: write
+      id-token: write
+    outputs:
+      publish: ${{ steps.promote.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+      - *release-token
+      - name: Promote the verified version commit
+        id: promote
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_PUSH_TOKEN: ${{ steps.release-app.outputs.token }}
+          SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+          VERIFIED_RELEASE_REVISION: ${{ needs.prepare.outputs.revision }}
+        run: |
+          gh auth setup-git
+          python3 scripts/release-automation.py promote --source "$SOURCE_COMMIT" --revision "$VERIFIED_RELEASE_REVISION"
+
+  publish:
+    needs: [prepare, verify, promote]
+    if: needs.promote.outputs.publish == 'true'
     runs-on: ${{ vars.IDLE_HOSTED_LINUX_RUNNER }}
     permissions:
       contents: write
       pull-requests: read
-      checks: write
     outputs:
       artifact_tag: ${{ steps.artifact.outputs.tag }}
     steps:
@@ -74,29 +121,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.97.0
-      - name: Promote the verified version commit
-        id: promote
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
-          VERIFIED_RELEASE_REVISION: ${{ needs.prepare.outputs.revision }}
-        run: |
-          gh auth setup-git
-          python3 scripts/release-automation.py promote --source "$SOURCE_COMMIT" --revision "$VERIFIED_RELEASE_REVISION"
       - uses: release-plz/action@b8d6b54b02889ff2ae2bb82e8b57c3a8fc1683a5 # v0.5
-        if: steps.promote.outputs.publish == 'true'
         with:
           command: release
           version: 0.3.169
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish or resume Cargo archives and index
-        if: steps.promote.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/release-crates.py --publish
       - name: Select unfinished artifact release
-        if: steps.promote.outputs.publish == 'true'
         id: artifact
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
