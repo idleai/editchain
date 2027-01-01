@@ -89,10 +89,18 @@ jobs:
       - name: Rust quality checks
         run: bash scripts/lint.sh
 
-  windows-history:
-    name: Windows history
+  history:
+    name: ${{ matrix.platform }} history
     needs: preflight
-    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows
+            runner: windows-2022
+          - platform: macOS
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
     env:
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
@@ -104,12 +112,12 @@ jobs:
         with:
           toolchain: 1.97.0
           components: clippy
-      - name: Lint Windows storage and history code
+      - name: Lint native storage and history code
         run: >-
           cargo clippy --locked --all-targets --all-features
           -p editchain-store -p editchain-index-pages
           -p editchain-index -p editchain-engine -- -D warnings
-      - name: Test storage, checkpoints and history on Windows
+      - name: Test storage, checkpoints and history on ${{ matrix.platform }}
         run: >-
           cargo test --locked --no-fail-fast
           -p editchain-store -p editchain-index-pages
@@ -118,13 +126,13 @@ jobs:
   required:
     name: CI required
     if: always()
-    needs: [preflight, lint, windows-history]
+    needs: [preflight, lint, history]
     runs-on: *linux_ci
     permissions:
       contents: read
       actions: read
     steps:
-      - name: Require Linux and Windows checks
+      - name: Require Linux, Windows and macOS checks
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |

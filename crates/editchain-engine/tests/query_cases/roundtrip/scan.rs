@@ -491,3 +491,68 @@ fn retracted_addition_is_already_absent_on_the_first_change_page() {
         "retraction is idempotent"
     );
 }
+
+#[test]
+fn rolled_back_checkpoint_cannot_hide_a_late_lower_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(dir.path()).unwrap();
+    let mut rows = Rows::new();
+    let initial = poll(&engine, None, 10, &mut rows).unwrap();
+    let root = dir.path().join("index-v3/root");
+    let previous = fs::read(&root).unwrap();
+    publish(
+        &engine,
+        &crate::message(200, Payload::Empty),
+        Admission::Accepted,
+    )
+    .unwrap();
+    let saved = poll(&engine, Some(&initial.next), 10, &mut rows).unwrap();
+    assert!(saved.complete);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        engine.append(&crate::message(100, Payload::Empty)).unwrap(),
+        Admission::Accepted
+    );
+
+    // Only the derived root rolls back. Replay now groups both IDs in one refresh.
+    fs::write(&root, previous).unwrap();
+    let q = engine.queries().unwrap();
+    assert_eq!(
+        q.scan_history(CHAIN, Some(&saved.next), 10).unwrap(),
+        HistoryScan::RebuildRequired
+    );
+    drop(q);
+    let mut replacement = Rows::new();
+    assert!(poll(&engine, None, 10, &mut replacement).unwrap().complete);
+    assert_eq!(replacement.len(), 2);
+    assert_eq!(replacement, fresh(&engine).unwrap());
+}
+
+#[test]
+fn earlier_snapshot_and_partial_change_pages_detect_replayed_publications() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(dir.path()).unwrap();
+    let mut rows = Rows::new();
+    let initial = poll(&engine, None, 1, &mut rows).unwrap();
+    let root = dir.path().join("index-v3/root");
+    let previous = fs::read(&root).unwrap();
+    for n in [100, 200, 300] {
+        publish(
+            &engine,
+            &crate::message(n, Payload::Empty),
+            Admission::Accepted,
+        )
+        .unwrap();
+    }
+    let snapshot = poll(&engine, None, 1, &mut Rows::new()).unwrap();
+    let partial = poll(&engine, Some(&initial.next), 1, &mut rows).unwrap();
+    assert!(!snapshot.complete && !partial.complete);
+    fs::write(&root, previous).unwrap();
+    let q = engine.queries().unwrap();
+    for token in [snapshot.next, partial.next] {
+        assert_eq!(
+            q.scan_history(CHAIN, Some(&token), 1).unwrap(),
+            HistoryScan::RebuildRequired
+        );
+    }
+}
