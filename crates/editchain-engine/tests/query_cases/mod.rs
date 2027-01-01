@@ -3,6 +3,7 @@ mod fields;
 mod history;
 mod operation_meta;
 mod replay;
+mod roundtrip;
 
 use editchain_engine::{
     GitAvailability, GitCommitEntity, GitOid, GitSignature, Op, OpKind, Payload, RepositoryId,
