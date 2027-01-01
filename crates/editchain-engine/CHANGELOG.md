@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.11](https://github.com/idleai/editchain/compare/editchain-engine-v0.1.10...editchain-engine-v0.1.11) - 2027-01-01
+
+### Other
+
+- *(engine)* verify immutable links and retries across interrupted replay ([#59](https://github.com/idleai/editchain/pull/59))
+
 ## [0.1.8](https://github.com/idleai/editchain/compare/editchain-engine-v0.1.7...editchain-engine-v0.1.8) - 2026-10-25
 
 ### Other
