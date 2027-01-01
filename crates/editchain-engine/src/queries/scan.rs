@@ -10,7 +10,15 @@ use super::{
 };
 use crate::{ChainId, OpId};
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+
+// Rows are resolved at the observed head, which can be ahead of both the
+// initial snapshot baseline and the last delivered journal position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Publication {
+    position: u64,
+    id: [u8; 16],
+}
 
 /// Opaque progress for one caller-selected chain. Persist this with the rows
 /// derived from a page. A token alone cannot reconstruct previously read rows.
@@ -21,6 +29,8 @@ pub struct ScanToken {
     chain: ChainId,
     revision: IndexRevision,
     phase: Phase,
+    #[serde(default)]
+    observed: Option<Publication>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +112,14 @@ impl ChainQueries {
         if saved.version != VERSION {
             return Ok(HistoryScan::RebuildRequired);
         }
+        let Some(observed) = saved.observed else {
+            return Ok(HistoryScan::RebuildRequired);
+        };
+        if observed.position < saved.revision.position
+            || self.index.publication_id(observed.position)? != Some(observed.id)
+        {
+            return Ok(HistoryScan::RebuildRequired);
+        }
         match saved.phase {
             Phase::Snapshot(after) => {
                 // A gap during the initial walk invalidates even a valid ID cursor.
@@ -123,13 +141,7 @@ impl ChainQueries {
                 let Some(page) = self.index.changes_since(&saved.revision, limit)? else {
                     return Ok(HistoryScan::RebuildRequired);
                 };
-                let next = ScanToken {
-                    version: VERSION,
-                    chain,
-                    revision: page.next,
-                    phase: Phase::Changes,
-                };
-                self.scan_page(page.changes, page.revision, next)
+                self.scan_page(chain, page.changes, page.next, Phase::Changes)
             }
         }
     }
@@ -142,26 +154,33 @@ impl ChainQueries {
     ) -> io::Result<HistoryScan> {
         let page = self.history_ids(None, request)?;
         let phase = page.next_after.map_or(Phase::Changes, Phase::Snapshot);
-        let next = ScanToken {
-            version: VERSION,
-            chain,
-            revision: baseline,
-            phase,
-        };
         let changes = page.items.into_iter().map(|operation| IndexChange {
             operation,
             kind: IndexChangeKind::Added,
         });
-        self.scan_page(changes, self.index.revision(), next)
+        self.scan_page(chain, changes, baseline, phase)
     }
 
     fn scan_page(
         &self,
+        chain: ChainId,
         changes: impl IntoIterator<Item = IndexChange>,
-        revision: IndexRevision,
-        next: ScanToken,
+        cursor: IndexRevision,
+        phase: Phase,
     ) -> io::Result<HistoryScan> {
-        let complete = next.phase == Phase::Changes && next.revision == revision;
+        let revision = self.index.revision();
+        let position = revision.position;
+        let id = self.index.publication_id(position)?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "missing index publication")
+        })?;
+        let complete = phase == Phase::Changes && cursor == revision;
+        let next = ScanToken {
+            version: VERSION,
+            chain,
+            revision: cursor,
+            phase,
+            observed: Some(Publication { position, id }),
+        };
         let changes = changes
             .into_iter()
             .map(|change| {

@@ -125,3 +125,28 @@ changes generation, and the journal retains only the last 100,000 changes.
 Neither case requires rewriting the chain. A different caller binding or
 invalid limit returns `InvalidInput`. On lock or I/O failure, keep the last
 durable checkpoint and retry after recovery.
+
+### Checkpoint rollback and recovery
+
+A restored index can replay the same operations in a different batch order.
+A journal position can then refer to a different operation even when the
+generation is unchanged. Version 2 scan tokens include the position and
+random 128-bit identity of the revision used to resolve the page. This
+revision can be ahead of the next journal position or the initial walk's
+starting revision. A refresh that advances the journal publishes one new
+identity with its index root. Idle polls and reopening preserve it.
+
+The index retains identities within the same 100,000-change window, including
+the oldest resumable boundary. The first open of an older index adds an
+identity for its current revision. A missing, expired or replaced identity
+requires a new consumer view, even if replay produced the same operations.
+Discard version 1 tokens and restart the walk. Existing record encodings
+and the public `IndexRevision` representation are unchanged. The rollback
+check applies to `scan_history`. Consumers of `changes_since` alone must
+invalidate their own checkpoints after restoring an index.
+
+During sustained writes a slow reader can repeatedly exceed retention.
+Increase the page size within the limit or let writes settle before retrying.
+Do not publish a partially rebuilt view. If an immutable blob was modified or
+deleted externally, use `verify_integrity` and repair or rebuild before
+trusting availability. Incremental refresh only rechecks unresolved content.

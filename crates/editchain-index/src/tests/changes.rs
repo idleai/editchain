@@ -74,7 +74,29 @@ fn expired_or_future_cursors_never_look_like_complete_empty_changes() {
         journal
             .append(message(sequence, Payload::Empty).id, IndexChangeKind::Added)
             .unwrap();
+        if sequence == 0 {
+            assert!(journal.record_publication().unwrap());
+        }
     }
+    assert!(journal.record_publication().unwrap());
+    assert_eq!(
+        journal.publication(0),
+        None,
+        "the expired boundary was evicted"
+    );
+    assert!(
+        journal.publication(1).is_some(),
+        "oldest covered boundary survives"
+    );
+    let current = journal.publication(journal.revision.position).unwrap();
+    assert!(
+        !journal.record_publication().unwrap(),
+        "idle refreshes retain their identity"
+    );
+    assert_eq!(
+        journal.publication(journal.revision.position),
+        Some(current)
+    );
     assert!(
         journal.since(&initial, 10).unwrap().is_none(),
         "expired journals require a full rebuild"

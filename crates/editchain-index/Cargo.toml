@@ -14,6 +14,7 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
+getrandom = "0.4"
 editchain-core = { registry = "idle-editchain", version = "0.1.10", path = "../editchain-core" }
 editchain-store = { registry = "idle-editchain", version = "0.1.10", path = "../editchain-store" }
 editchain-index-pages = { registry = "idle-editchain", version = "0.1.10", path = "../editchain-index-pages" }

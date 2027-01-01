@@ -344,6 +344,14 @@ fn foreign_generation_and_rebuild_require_new_snapshot() {
             foreign.scan_history(CHAIN, Some(token), 1).unwrap(),
             HistoryScan::RebuildRequired
         );
+        let mut legacy = serde_json::to_value(token).unwrap();
+        *legacy.get_mut("version").unwrap() = serde_json::json!(1);
+        let _removed = legacy.as_object_mut().unwrap().remove("observed");
+        let unsupported = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            q.scan_history(CHAIN, Some(&unsupported), 1).unwrap(),
+            HistoryScan::RebuildRequired
+        );
         let mut invalid_position = serde_json::to_value(token).unwrap();
         *invalid_position.pointer_mut("/revision/position").unwrap() = serde_json::json!(u64::MAX);
         let invalid = serde_json::from_value(invalid_position).unwrap();
@@ -352,7 +360,7 @@ fn foreign_generation_and_rebuild_require_new_snapshot() {
             HistoryScan::RebuildRequired
         );
         let mut json = serde_json::to_value(token).unwrap();
-        *json.get_mut("version").unwrap() = serde_json::json!(2);
+        *json.get_mut("version").unwrap() = serde_json::json!(u8::MAX);
         let future = serde_json::from_value(json).unwrap();
         assert_eq!(
             q.scan_history(CHAIN, Some(&future), 1).unwrap(),
@@ -555,4 +563,36 @@ fn earlier_snapshot_and_partial_change_pages_detect_replayed_publications() {
             HistoryScan::RebuildRequired
         );
     }
+}
+
+#[test]
+fn sustained_writes_during_snapshot_and_catch_up_converge_once_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(dir.path()).unwrap();
+    let mut rows = Rows::new();
+    for n in 100..110 {
+        assert_eq!(
+            engine.append(&crate::message(n, Payload::Empty)).unwrap(),
+            Admission::Accepted
+        );
+    }
+    let mut page = poll(&engine, None, 1, &mut rows).unwrap();
+    // Every new ID sorts before the current cursor. Keep writing after the
+    // snapshot ends so the reader remains behind even in the change journal.
+    for n in (1..=24).rev() {
+        assert_eq!(
+            engine.append(&crate::message(n, Payload::Empty)).unwrap(),
+            Admission::Accepted
+        );
+        let next = poll(&engine, Some(&page.next), 1, &mut rows).unwrap();
+        assert_ne!(next.next, page.next);
+        assert!(!next.complete);
+        page = next;
+    }
+    let done = catch_up(&engine, page.next, 1, &mut rows).unwrap();
+    assert_eq!(rows.len(), 34);
+    assert_eq!(rows, fresh(&engine).unwrap());
+    let idle = poll(&engine, Some(&done), 1, &mut rows).unwrap();
+    assert!(idle.complete && idle.changes.is_empty());
+    assert_eq!(idle.next, done);
 }

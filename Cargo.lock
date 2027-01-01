@@ -653,6 +653,7 @@ dependencies = [
  "editchain-core",
  "editchain-index-pages",
  "editchain-store",
+ "getrandom 0.4.3",
  "postcard",
  "serde",
  "tempfile",
