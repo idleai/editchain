@@ -142,6 +142,7 @@ impl Storage {
         let mut file = File::create(self.root.join("root.next"))?;
         ciborium::into_writer(&address, &mut file).map_err(io::Error::other)?;
         file.sync_all()?;
+        drop(file);
         std::fs::rename(self.root.join("root.next"), self.root.join("root"))?;
         #[cfg(unix)]
         File::open(&self.root)?.sync_all()?;

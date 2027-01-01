@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Atomically replace metadata via an exclusive, same-directory temporary file.
 ///
-/// File contents and the publication's directory ancestry are synchronized
+/// File contents and the publication directory are synchronized
 /// before success. Concurrent writers use different temporary files. A crash
 /// can leave an unreferenced temporary file; it is never treated as evidence.
 /// Use content-addressed publication for immutable blobs, not this replacement
@@ -127,16 +127,43 @@ fn publish_new_with(
 
 /// Create a directory hierarchy and persist its directory entries.
 ///
-/// Existing ancestors are synced too: a retry may follow a failed sync after
-/// creation. Their existence alone does not establish durable publication.
+/// On Unix, sync the ancestry even on retry. On Windows, flush the leaf
+/// and each directory whose child was created, without requiring write
+/// access to unrelated ancestors such as the drive root.
 ///
 /// # Errors
 /// Returns creation, canonicalization or directory synchronization errors.
 pub fn create_dir_all(path: &Path) -> io::Result<()> {
-    fs::create_dir_all(path)?;
-    sync_directory_tree(path)
+    #[cfg(windows)]
+    {
+        let absolute = std::path::absolute(path)?;
+        let mut parents = Vec::new();
+        for directory in absolute.ancestors() {
+            if directory.try_exists()? {
+                break;
+            }
+            parents.push(parent(directory)?);
+        }
+        fs::create_dir_all(&absolute)?;
+        sync_dir(&absolute)?;
+        for directory in parents {
+            sync_dir(directory)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::create_dir_all(path)?;
+        sync_directory_tree(path)
+    }
 }
 
+#[cfg(windows)]
+fn sync_directory_tree(path: &Path) -> io::Result<()> {
+    sync_dir(path)
+}
+
+#[cfg(not(windows))]
 fn sync_directory_tree(path: &Path) -> io::Result<()> {
     let absolute = fs::canonicalize(path)?;
     for directory in absolute.ancestors() {
@@ -174,9 +201,12 @@ pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
 #[cfg(windows)]
 pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt as _;
+    // FlushFileBuffers requires GENERIC_WRITE. BACKUP_SEMANTICS allows
+    // opening the directory itself with the caller's normal permissions.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(0x0200_0000)
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?
         .sync_all()
 }

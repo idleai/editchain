@@ -375,7 +375,12 @@ fn copy_tree(source: &Path, destination: &Path, cancelled: &impl Fn() -> bool) -
         } else if kind.is_file() {
             let temporary = target.with_extension("migration-tmp");
             let _copied = fs::copy(entry.path(), &temporary)?;
-            fs::File::open(&temporary)?.sync_all()?;
+            // Windows requires a writable handle for FlushFileBuffers.
+            fs::OpenOptions::new()
+                .read(true)
+                .write(cfg!(windows))
+                .open(&temporary)?
+                .sync_all()?;
             if file_hash(&entry.path())? != file_hash(&temporary)? {
                 return Err(invalid("copied auxiliary evidence differs"));
             }
