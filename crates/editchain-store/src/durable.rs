@@ -128,7 +128,7 @@ fn publish_new_with(
 /// Create a directory hierarchy and persist its directory entries.
 ///
 /// Retry directory sync even when creation already succeeded. On Windows,
-/// an existing, non-writable ancestor bounds the writable hierarchy.
+/// flush each parent before creating the next level of the tree.
 ///
 /// # Errors
 /// Returns creation, canonicalization or directory synchronization errors.
@@ -151,26 +151,35 @@ fn create_windows_tree(
 ) -> io::Result<()> {
     let absolute = std::path::absolute(path)?;
     let mut existing = absolute.as_path();
+    let mut missing = Vec::new();
     while !existing.try_exists()? {
+        missing.push(existing);
         existing = parent(existing)?;
     }
-    fs::create_dir_all(&absolute)?;
-    for directory in absolute.ancestors() {
-        // The leaf and every directory that gained a child must be writable.
-        // Above that boundary, retry prior flushes until the first ACL boundary.
-        let file = match open_directory(directory) {
-            Err(error)
-                if error.kind() == io::ErrorKind::PermissionDenied
-                    && directory != existing
-                    && existing.starts_with(directory) =>
-            {
-                break
-            }
-            file => file?,
-        };
-        flush(directory, &file)?;
+
+    // A failed flush can leave the last directory visible. Since we flush
+    // before descending, only its immediate parent needs another attempt.
+    // Existing trees can start below a parent we cannot open for writing.
+    if let Some(ancestor) = existing.parent() {
+        match open_directory(ancestor) {
+            Ok(file) => flush(ancestor, &file)?,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+            Err(error) => return Err(error),
+        }
     }
-    Ok(())
+    for child in missing.into_iter().rev() {
+        // Require a writable parent for every new entry, even if a competing
+        // creator wins the race. Never suppress a failed flush.
+        let directory = open_directory(existing)?;
+        match fs::create_dir(child) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && child.is_dir() => {}
+            Err(error) => return Err(error),
+        }
+        flush(existing, &directory)?;
+        existing = child;
+    }
+    flush(existing, &open_directory(existing)?)
 }
 
 #[cfg(windows)]
@@ -317,6 +326,36 @@ mod tests {
         })
         .unwrap();
         assert!(retried.get(), "the failed parent flush must be retried");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn interrupted_directory_creation_retries_before_descending_and_bounds_reopen_work() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("history");
+        let leaf = first.join("nested").join("blobs");
+        for _ in 0..2 {
+            let failed = create_windows_tree(&leaf, |directory, file| {
+                if directory == root.path() {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                file.sync_all()
+            });
+            assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::StorageFull);
+            assert!(first.is_dir());
+            assert!(
+                !first.join("nested").exists(),
+                "unflushed parent blocks descent"
+            );
+        }
+        create_dir_all(&leaf).unwrap();
+        let visits = std::cell::RefCell::new(Vec::new());
+        create_windows_tree(&leaf, |directory, file| {
+            visits.borrow_mut().push(directory.to_owned());
+            file.sync_all()
+        })
+        .unwrap();
+        assert_eq!(visits.into_inner(), [first.join("nested"), leaf]);
     }
 
     #[test]
