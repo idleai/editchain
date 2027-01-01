@@ -156,7 +156,13 @@ pub fn migrate_with(
     if !fs::symlink_metadata(&staging)?.file_type().is_dir() {
         return Err(invalid("migration staging path must be a real directory"));
     }
-    let _migration_lock = lock(&staging.join(".migration.lock"))?;
+    let _migration_lock = migration_lock(&staging, &destination)?;
+    if destination.try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "migration destination already exists",
+        ));
+    }
     let mut state = checkpoint(&staging, &source)?;
     let contract = transform.name().map(str::to_owned);
     if !state.originals.is_empty() && state.transform != contract {
@@ -285,6 +291,16 @@ pub fn migrate_with(
     fs::remove_file(destination.join(STATE))?;
     crate::durable::sync_dir(&destination)?;
     Ok(state.report)
+}
+
+// Windows can deny a directory rename while a child file is open. Keep
+// the same lock through rename and marker removal, including on recovery.
+fn migration_lock(directory: &Path, destination: &Path) -> io::Result<fs::File> {
+    if cfg!(windows) {
+        lock(&destination.with_added_extension("migration.lock"))
+    } else {
+        lock(&directory.join(".migration.lock"))
+    }
 }
 
 fn lock(path: &Path) -> io::Result<fs::File> {
@@ -454,7 +470,7 @@ fn finish_publication(
             "migration destination already exists",
         ));
     }
-    let _lock = lock(&destination.join(".migration.lock"))?;
+    let _lock = migration_lock(destination, destination)?;
     let state: Checkpoint =
         serde_json::from_slice(&fs::read(&pending)?).map_err(io::Error::other)?;
     if state.source != source
@@ -522,4 +538,24 @@ fn hash_record(hash: &mut blake3::Hasher, flags: u8, bytes: &[u8]) -> io::Result
     );
     let _hash = hash.update(bytes);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fs, io, migration_lock};
+
+    #[test]
+    fn migration_lock_excludes_recovery_across_directory_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let staging = root.path().join("history.v2.migrating");
+        let destination = root.path().join("history.v2");
+        fs::create_dir(&staging).unwrap();
+
+        let publisher = migration_lock(&staging, &destination).unwrap();
+        fs::rename(&staging, &destination).unwrap();
+        let contender = migration_lock(&destination, &destination).unwrap_err();
+        assert_eq!(contender.kind(), io::ErrorKind::WouldBlock);
+        drop(publisher);
+        let _recovery = migration_lock(&destination, &destination).unwrap();
+    }
 }
