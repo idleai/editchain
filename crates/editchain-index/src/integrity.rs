@@ -72,7 +72,9 @@ impl ChainIndex {
             // must not hide corruption that happened after they were decoded.
             let published: State = self.storage.load()?;
             published.tail.resume(&self.root)?;
-            Ok(published.matches(&expected) && self.state.matches(&expected))
+            Ok(published.changes.matches(&self.state.changes)
+                && published.matches(&expected)
+                && self.state.matches(&expected))
         })
         .and_then(std::convert::identity);
         let (index_matches, index_error) = match comparison {

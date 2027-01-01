@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Atomically replace metadata via an exclusive, same-directory temporary file.
 ///
-/// File contents and the publication's directory ancestry are synchronized
+/// File contents and the publication directory are synchronized
 /// before success. Concurrent writers use different temporary files. A crash
 /// can leave an unreferenced temporary file; it is never treated as evidence.
 /// Use content-addressed publication for immutable blobs, not this replacement
@@ -127,16 +127,67 @@ fn publish_new_with(
 
 /// Create a directory hierarchy and persist its directory entries.
 ///
-/// Existing ancestors are synced too: a retry may follow a failed sync after
-/// creation. Their existence alone does not establish durable publication.
+/// Retry directory sync even when creation already succeeded. On Windows,
+/// flush each parent before creating the next level of the tree.
 ///
 /// # Errors
 /// Returns creation, canonicalization or directory synchronization errors.
 pub fn create_dir_all(path: &Path) -> io::Result<()> {
-    fs::create_dir_all(path)?;
-    sync_directory_tree(path)
+    #[cfg(windows)]
+    {
+        create_windows_tree(path, |_directory, file| file.sync_all())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::create_dir_all(path)?;
+        sync_directory_tree(path)
+    }
 }
 
+#[cfg(windows)]
+fn create_windows_tree(
+    path: &Path,
+    flush: impl Fn(&Path, &fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let absolute = std::path::absolute(path)?;
+    let mut existing = absolute.as_path();
+    let mut missing = Vec::new();
+    while !existing.try_exists()? {
+        missing.push(existing);
+        existing = parent(existing)?;
+    }
+
+    // A failed flush can leave the last directory visible. Since we flush
+    // before descending, only its immediate parent needs another attempt.
+    // Existing trees can start below a parent we cannot open for writing.
+    if let Some(ancestor) = existing.parent() {
+        match open_directory(ancestor) {
+            Ok(file) => flush(ancestor, &file)?,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+            Err(error) => return Err(error),
+        }
+    }
+    for child in missing.into_iter().rev() {
+        // Require a writable parent for every new entry, even if a competing
+        // creator wins the race. Never suppress a failed flush.
+        let directory = open_directory(existing)?;
+        match fs::create_dir(child) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && child.is_dir() => {}
+            Err(error) => return Err(error),
+        }
+        flush(existing, &directory)?;
+        existing = child;
+    }
+    flush(existing, &open_directory(existing)?)
+}
+
+#[cfg(windows)]
+fn sync_directory_tree(path: &Path) -> io::Result<()> {
+    sync_dir(path)
+}
+
+#[cfg(not(windows))]
 fn sync_directory_tree(path: &Path) -> io::Result<()> {
     let absolute = fs::canonicalize(path)?;
     for directory in absolute.ancestors() {
@@ -173,12 +224,19 @@ pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
+    open_directory(path)?.sync_all()
+}
+
+#[cfg(windows)]
+fn open_directory(path: &Path) -> io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
+    // FlushFileBuffers requires GENERIC_WRITE. BACKUP_SEMANTICS allows
+    // opening the directory itself with the caller's normal permissions.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(0x0200_0000)
-        .open(path)?
-        .sync_all()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -243,6 +301,62 @@ impl Drop for TemporaryFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn retry_flushes_existing_parent_after_nested_directory_creation_failed_to_sync() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("history");
+        let leaf = parent.join("nested");
+        let failed = create_windows_tree(&leaf, |directory, file| {
+            if directory == parent {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            file.sync_all()
+        });
+        assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(leaf.is_dir(), "retry sees the entire tree already present");
+        let retried = std::cell::Cell::new(false);
+        create_windows_tree(&leaf, |directory, file| {
+            file.sync_all()?;
+            if directory == parent {
+                retried.set(true);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(retried.get(), "the failed parent flush must be retried");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn interrupted_directory_creation_retries_before_descending_and_bounds_reopen_work() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("history");
+        let leaf = first.join("nested").join("blobs");
+        for _ in 0..2 {
+            let failed = create_windows_tree(&leaf, |directory, file| {
+                if directory == root.path() {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                file.sync_all()
+            });
+            assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::StorageFull);
+            assert!(first.is_dir());
+            assert!(
+                !first.join("nested").exists(),
+                "unflushed parent blocks descent"
+            );
+        }
+        create_dir_all(&leaf).unwrap();
+        let visits = std::cell::RefCell::new(Vec::new());
+        create_windows_tree(&leaf, |directory, file| {
+            visits.borrow_mut().push(directory.to_owned());
+            file.sync_all()
+        })
+        .unwrap();
+        assert_eq!(visits.into_inner(), [first.join("nested"), leaf]);
+    }
 
     #[test]
     fn concurrent_metadata_replacement_never_shares_a_temporary_file() {

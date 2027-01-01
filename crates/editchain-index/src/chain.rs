@@ -150,6 +150,15 @@ impl ChainIndex {
         self.state.changes.revision.clone()
     }
 
+    /// Identify the publication at a retained refresh boundary. A replay from
+    /// an older root creates a different identity even at the same position.
+    /// Intermediate journal positions and expired boundaries return `None`.
+    /// # Errors
+    /// Returns an error if the publication index cannot be read.
+    pub fn publication_id(&self, position: u64) -> io::Result<Option<[u8; 16]>> {
+        boundary(|| self.state.changes.publication(position))
+    }
+
     /// Read durable changes since a previous revision. `None` requires a rebuild
     /// because the generation changed or the bounded journal no longer covers it.
     /// # Errors
@@ -369,6 +378,7 @@ impl ChainIndex {
                 next.changes.append(*operation, IndexChangeKind::Content)?;
             }
             if records.work.bytes_read > 0 || !content_changed.is_empty() {
+                let _recorded = next.changes.record_publication()?;
                 self.publish(&next)?;
             }
             Ok(IndexDelta {
