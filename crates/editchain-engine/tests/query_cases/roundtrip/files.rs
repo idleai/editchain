@@ -309,3 +309,5 @@ fn saved_hit_survives_rebuild_and_never_redirects_on_conflict() {
         "only the disputed operation leaves search results"
     );
 }
+
+mod recovery;
