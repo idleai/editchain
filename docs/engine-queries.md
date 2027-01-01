@@ -87,3 +87,41 @@ subscription.
 Use `index().stats()` for conflict, undecodable-record, and incomplete-tail counts,
 and `index().verify_integrity()` to audit storage. For unchanged records and content
 availability, reopening, rebuilding, and replay preserve query results.
+
+## Resuming a history scan
+
+Use `ChainQueries::scan_history(chain, token, limit)` to keep an unfiltered
+view across polls. Supply a stable, caller-selected `ChainId` for the logical
+chain. Open the authorized directory for that binding before each poll.
+A token tracks progress and grants no access to a chain.
+
+1. Start with an empty staging view and `None`. The first page records the
+   starting index revision. Pages walk accepted IDs in ascending order and
+   describe them as `Added`. A full initial page may still be the last page.
+2. Once the walk ends, the token continues from that **starting** revision.
+   The journal includes late IDs below the cursor, conflict retractions and
+   changes to content availability. A correction with a new ID is an addition.
+3. Apply each `ScanChange` by its full operation ID. Upsert `current` when
+   present and remove the ID when absent. The change kind describes the
+   journal event. An earlier addition can already be disputed at the page
+   revision. Repeated IDs and redelivered pages must be safe to apply.
+4. If the view needs parents or payloads, read those with the same handle
+   before refreshing or dropping it. Recheck dependents when a parent arrives.
+   Persist the updated view and `page.next` together. Process pages in order
+   and discard stale responses. Release the handle before waiting.
+5. `complete` means the applied view has caught up to `page.revision`. Save
+   the token even then. A later poll can observe more writes. With ongoing
+   writes, successive pages can observe different revisions. Once writes stop,
+   the view converges to a fresh read.
+
+The limit is 1–1,000 identities per call. A page returns references and
+availability, excluding payload bytes. Computing a record hash still reads
+its encoding. Opening the index may also process pending writes and blobs.
+
+Keep serialized tokens in trusted consumer storage. On `RebuildRequired`,
+lost local rows or an unreadable token, start a new staging view with `None`.
+Keep the last complete view until its replacement catches up. A rebuilt index
+changes generation, and the journal retains only the last 100,000 changes.
+Neither case requires rewriting the chain. A different caller binding or
+invalid limit returns `InvalidInput`. On lock or I/O failure, keep the last
+durable checkpoint and retry after recovery.

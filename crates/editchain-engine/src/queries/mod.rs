@@ -4,7 +4,7 @@
 //! Record references hash original encoded bytes, not their reserialization;
 //! they are stable across rebuilds and replay into another chain directory.
 //! Page cursors use operation-ID order, never inferred time or causality. They
-//! are not subscriptions: use index refresh deltas for late, lower-ID arrivals.
+//! are not subscriptions: use [`ChainQueries::scan_history`] to catch late arrivals.
 //! No query reads a working tree, observes live Git refs, or interprets taxonomy.
 //!
 //! ```no_run
@@ -32,6 +32,7 @@ mod fields;
 mod git;
 mod operation_meta;
 mod relationships;
+mod scan;
 mod search;
 
 use std::{io, path::Path};
@@ -50,6 +51,7 @@ pub use editchain_index::{
 pub use git::GitQuery;
 pub use operation_meta::{AncestorGraph, OperationLookup, OperationMeta};
 pub use relationships::{EntityRef, RecordedRelationship, RelationshipKind};
+pub use scan::{HistoryScan, ScanChange, ScanPage, ScanRecord, ScanToken};
 pub use search::{FieldMatch, SearchHit, SearchPage};
 
 /// Resolution of a repository-local operation-ID prefix.
@@ -279,12 +281,7 @@ impl ChainQueries {
                 )
             });
         };
-        let [record] = variants.as_slice() else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "accepted operation lacks a unique encoded record",
-            ));
-        };
+        let record_ref = Self::accepted_reference(&variants)?;
         let content = self.index.content(id)?.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -293,9 +290,19 @@ impl ChainQueries {
         })?;
         Ok(Lookup::Found(HistoryEntry {
             operation,
-            record_ref: record.reference,
+            record_ref,
             content,
         }))
+    }
+
+    fn accepted_reference(variants: &[EncodedRecord]) -> io::Result<RecordRef> {
+        let [record] = variants else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "accepted operation lacks a unique encoded record",
+            ));
+        };
+        Ok(record.reference)
     }
 
     /// Page through accepted history, optionally selecting one explicit indexed fact.
@@ -312,6 +319,21 @@ impl ChainQueries {
         page: PageRequest,
     ) -> io::Result<QueryPage<HistoryEntry>> {
         let page = page.validate()?;
+        let QueryPage {
+            items: ids,
+            next_after,
+        } = self.history_ids(key, page)?;
+        let mut items = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Lookup::Found(entry) = self.operation(id)? {
+                items.push(entry);
+            }
+        }
+        Ok(QueryPage { items, next_after })
+    }
+
+    // Both history surfaces use the same exclusive cursor and one-ID lookahead.
+    fn history_ids(&self, key: Option<IndexKey>, page: PageRequest) -> io::Result<QueryPage<OpId>> {
         let mut ids = match key {
             Some(key) => self
                 .index
@@ -323,13 +345,10 @@ impl ChainQueries {
         let more = ids.len() > page.limit;
         ids.truncate(page.limit);
         let next_after = more.then(|| ids.last().copied()).flatten();
-        let mut items = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Lookup::Found(entry) = self.operation(id)? {
-                items.push(entry);
-            }
-        }
-        Ok(QueryPage { items, next_after })
+        Ok(QueryPage {
+            items: ids,
+            next_after,
+        })
     }
 
     fn all_history(&self, key: Option<IndexKey>) -> io::Result<Vec<HistoryEntry>> {

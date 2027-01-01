@@ -79,6 +79,19 @@ fn expired_or_future_cursors_never_look_like_complete_empty_changes() {
         journal.since(&initial, 10).unwrap().is_none(),
         "expired journals require a full rebuild"
     );
+    let mut covered = initial.clone();
+    covered.position = 1;
+    let page = journal.since(&covered, 1).unwrap().unwrap();
+    assert_eq!(
+        page.next.position, 2,
+        "the oldest retained change is still readable"
+    );
+    assert_eq!(
+        page.changes.first().unwrap().operation,
+        message(1, Payload::Empty).id,
+        "no gap at the retention boundary"
+    );
+    assert!(!page.complete, "one change cannot exhaust a full journal");
     let mut future = journal.revision.clone();
     future.position = future.position.saturating_add(1);
     assert!(
