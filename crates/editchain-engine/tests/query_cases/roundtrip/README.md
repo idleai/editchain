@@ -22,6 +22,7 @@ To compare an older engine with the same inputs, run the tests in an isolated co
 old="$(mktemp -d)"
 git archive 4b4990b202a3e045f428933bf326a58405f80697 | tar -x -C "$old"
 cases=crates/editchain-engine/tests/query_cases
-cp -R "$cases/roundtrip" "$cases/mod.rs" "$old/$cases/"
+# Use the fixture and tests before the newer scan API was added.
+git archive 9090ed4024c398b6234a48abf4c8bafb580fb992 "$cases/roundtrip" "$cases/mod.rs" | tar -x -C "$old"
 (cd "$old" && cargo test --locked -p editchain-engine --test queries roundtrip)
 ```

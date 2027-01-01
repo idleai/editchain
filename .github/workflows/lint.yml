@@ -89,16 +89,50 @@ jobs:
       - name: Rust quality checks
         run: bash scripts/lint.sh
 
+  history:
+    name: ${{ matrix.platform }} history
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows
+            runner: windows-2022
+          - platform: macOS
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.97.0
+          components: clippy
+      - name: Lint native storage and history code
+        run: >-
+          cargo clippy --locked --all-targets --all-features
+          -p editchain-store -p editchain-index-pages
+          -p editchain-index -p editchain-engine -- -D warnings
+      - name: Test storage, checkpoints and history on ${{ matrix.platform }}
+        run: >-
+          cargo test --locked --no-fail-fast
+          -p editchain-store -p editchain-index-pages
+          -p editchain-index -p editchain-engine
+
   required:
     name: CI required
     if: always()
-    needs: [preflight, lint]
+    needs: [preflight, lint, history]
     runs-on: *linux_ci
     permissions:
       contents: read
       actions: read
     steps:
-      - name: Require the Linux checks
+      - name: Require Linux, Windows and macOS checks
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |

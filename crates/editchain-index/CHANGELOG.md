@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.12](https://github.com/idleai/editchain/compare/editchain-index-v0.1.11...editchain-index-v0.1.12) - 2027-01-01
+
+### Other
+
+- Resume bounded history scans after restarts and late writes ([#60](https://github.com/idleai/editchain/pull/60))
+
 ## [0.1.6](https://github.com/idleai/editchain/compare/editchain-index-v0.1.4...editchain-index-v0.1.6) - 2026-10-08
 
 ### Other

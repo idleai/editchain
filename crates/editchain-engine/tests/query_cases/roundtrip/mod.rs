@@ -161,6 +161,7 @@ fn complete() -> io::Result<(tempfile::TempDir, Engine)> {
 mod admission;
 mod files;
 mod portable;
+mod scan;
 
 /// Each frozen encoding has a little-endian u32 size prefix. The fixture
 /// contains original records only, without machine-specific index state.

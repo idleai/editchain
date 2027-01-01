@@ -69,14 +69,17 @@ fn an_in_progress_append_timestamp_waits_for_length_publication() -> io::Result<
     store.append_page(&page(&[message(1, "first")])?)?;
     let mut tail = CanonicalTail::open(dir.path())?;
     let mut indexed = IndexedTail::open(dir.path())?;
-    let file = std::fs::File::open(
-        dir.path()
-            .join(format!("{:06}.eclog", store.segment_sequence())),
-    )?;
-    let modified = file.metadata()?.modified()? + std::time::Duration::from_secs(1);
+    let path = dir
+        .path()
+        .join(format!("{:06}.eclog", store.segment_sequence()));
+    // SetFileTime needs write access. Close the handle before sampling the timestamp.
+    let advance_timestamp = || -> io::Result<()> {
+        let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+        file.set_modified(file.metadata()?.modified()? + std::time::Duration::from_secs(1))
+    };
     // Model the interval inside an append syscall after mtime changes but
     // before the new file length becomes visible to a concurrent reader.
-    file.set_modified(modified)?;
+    advance_timestamp()?;
     equal(
         tail.poll()?.work.bytes_read,
         0,
@@ -100,7 +103,7 @@ fn an_in_progress_append_timestamp_waits_for_length_publication() -> io::Result<
         "indexed append is read once",
     )?;
     drop(store);
-    file.set_modified(file.metadata()?.modified()? + std::time::Duration::from_secs(1))?;
+    advance_timestamp()?;
     check(tail.poll().is_err(), "a settled same-size edit is rejected")?;
     check(
         indexed.poll().is_err(),
