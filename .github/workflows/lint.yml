@@ -103,6 +103,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.97.0
+          components: clippy
+      - name: Lint Windows storage and history code
+        run: >-
+          cargo clippy --locked --all-targets --all-features
+          -p editchain-store -p editchain-index-pages
+          -p editchain-index -p editchain-engine -- -D warnings
       - name: Test storage, checkpoints and history on Windows
         run: >-
           cargo test --locked --no-fail-fast

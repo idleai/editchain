@@ -134,7 +134,8 @@ impl Storage {
     /// Durably publish changed pages, then return an unloaded copy of the state.
     /// Callers must make dependent row data durable before publishing this root.
     /// # Errors
-    /// Returns IO/encoding errors; the previously published root stays readable.
+    /// A failed rename leaves the previous root intact. If directory sync
+    /// fails after rename, reopen to check which root is visible before retrying.
     pub fn commit<T: Serialize, U: DeserializeOwned>(self: &Rc<Self>, value: &T) -> io::Result<U> {
         let address = with_storage(self, || self.write(value))?;
         self.writer.borrow_mut().flush()?;
@@ -146,6 +147,17 @@ impl Storage {
         std::fs::rename(self.root.join("root.next"), self.root.join("root"))?;
         #[cfg(unix)]
         File::open(&self.root)?.sync_all()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            // Flush the renamed entry with a writable directory handle.
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            OpenOptions::new()
+                .write(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&self.root)?
+                .sync_all()?;
+        }
         with_storage(self, || self.read(address))
     }
 
@@ -177,6 +189,32 @@ impl Drop for Lock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn blocked_root_replacement_preserves_the_previous_checkpoint_until_retry() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 1;
+
+        let directory = tempfile::tempdir().unwrap();
+        let storage = Storage::open(directory.path()).unwrap();
+        assert_eq!(storage.commit::<_, u64>(&1_u64).unwrap(), 1);
+
+        // Simulate a reader that did not grant FILE_SHARE_DELETE.
+        let reader = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(directory.path().join("root"))
+            .unwrap();
+        assert!(storage.commit::<_, u64>(&2_u64).is_err());
+        drop(reader);
+        drop(storage);
+
+        let reopened = Storage::open(directory.path()).unwrap();
+        assert_eq!(reopened.load::<u64>().unwrap(), 1);
+        assert_eq!(reopened.commit::<_, u64>(&2_u64).unwrap(), 2);
+        assert_eq!(reopened.load::<u64>().unwrap(), 2);
+    }
 
     #[test]
     fn releasing_ownership_unlocks_even_with_an_inherited_file_description() {
