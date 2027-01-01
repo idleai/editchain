@@ -6,7 +6,11 @@ use editchain_engine::{
     queries::{ContentField, ContentQuery, EntityRef, Lookup, PageRequest, RelationshipKind},
     Admission, BlobResolution, Engine,
 };
-use std::{env, fs, process::Command};
+use std::{
+    env, fs,
+    io::{self, BufRead as _, BufReader, Write as _},
+    process::{Command, Stdio},
+};
 
 #[test]
 fn exact_batch_replay_is_physically_inert() {
@@ -50,7 +54,8 @@ fn partial_frame_then_full_batch_preserves_both_checks() {
     let engine = Engine::open(dir.path()).unwrap();
     // Write through the failed check, then lose the last byte of the retry frame.
     // Both batches use the original bytes, including the separate approval link.
-    let records = [10, 20, 30, 40, 50, 60].map(|n| encode_op(&operation(n).unwrap()).unwrap());
+    let scenario = [10, 20, 30, 40, 50, 60];
+    let records = scenario.map(|n| encode_op(&operation(n).unwrap()).unwrap());
     let inputs = records.each_ref().map(Vec::as_slice);
     let (second, prefix) = inputs.split_last().unwrap();
     let output = engine.store_blob(LATE).unwrap();
@@ -92,7 +97,7 @@ fn partial_frame_then_full_batch_preserves_both_checks() {
     let stats = reopened.snapshot().unwrap().stats();
     assert_eq!((stats.records, stats.accepted, stats.duplicates), (6, 6, 0));
     let q = reopened.queries().unwrap();
-    for (n, encoded) in [10, 20, 30, 40, 50, 60].into_iter().zip(inputs) {
+    for (n, encoded) in scenario.into_iter().zip(inputs) {
         let row = found(q.operation(id(n)).unwrap()).unwrap();
         assert_eq!(row.operation, operation(n).unwrap());
         assert_eq!(
@@ -100,7 +105,10 @@ fn partial_frame_then_full_batch_preserves_both_checks() {
             *blake3::hash(encoded).as_bytes()
         );
     }
-    for (n, bytes) in [(50, LATE), (60, b"passed".as_slice())] {
+    for (n, bytes, reference) in [
+        (50, LATE, Some(output.into())),
+        (60, b"passed".as_slice(), None),
+    ] {
         let result = found(
             q.content(ContentQuery {
                 operation: id(n),
@@ -110,9 +118,7 @@ fn partial_frame_then_full_batch_preserves_both_checks() {
         )
         .unwrap();
         assert_eq!(result.value.bytes(), Some(bytes));
-        if n == 50 {
-            assert_eq!(result.reference, Some(output.into()));
-        }
+        assert_eq!(result.reference, reference);
     }
 }
 
@@ -130,34 +136,52 @@ fn process_dies_after_durable_append_before_ack() {
             writer.append(&operation(50).unwrap()).unwrap(),
             Admission::Accepted
         );
-        fs::write(engine.chain_dir().join("durable"), b"ready").unwrap();
+        // Signal only after both writes return. A separate line keeps the marker
+        // independent of the test harness output on the same pipe.
+        writeln!(io::stdout().lock(), "\nwriter ready").unwrap();
         // Parent terminates this process while the writer still holds its lock.
         let mut line = String::new();
-        let _read = std::io::stdin().read_line(&mut line).unwrap();
+        let _read = io::stdin().read_line(&mut line).unwrap();
         return;
     }
     let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(dir.path()).unwrap();
     let mut child = Command::new(env::current_exe().unwrap())
-        .arg("process_dies_after_durable_append_before_ack")
+        .args([
+            "--exact",
+            "query_cases::roundtrip::admission::process_dies_after_durable_append_before_ack",
+            "--nocapture",
+        ])
         .env(CHILD, dir.path())
-        .stdin(std::process::Stdio::piped())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let start = std::time::Instant::now();
-    while !dir.path().join("durable").exists() && start.elapsed().as_secs() < 20 {
-        if child.try_wait().unwrap().is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let ready = dir.path().join("durable").exists();
+    let output = BufReader::new(child.stdout.take().unwrap());
+    let (signal, barrier) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let ready = output
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line == "writer ready");
+        let _sent = signal.send(ready);
+    });
+    let ready = barrier.recv_timeout(std::time::Duration::from_secs(30));
+    let held = engine.writer().err().map(|err| err.kind());
     child.kill().unwrap();
-    assert!(
-        !child.wait().unwrap().success(),
-        "child must stop before acknowledging"
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    assert_eq!(
+        ready,
+        Ok(true),
+        "child did not reach the durability barrier: {status}"
     );
-    assert!(ready, "writer did not reach durability barrier");
-    let engine = Engine::open(dir.path()).unwrap();
+    assert_eq!(
+        held,
+        Some(io::ErrorKind::WouldBlock),
+        "writer lock must still be held before termination"
+    );
+    assert!(!status.success(), "child must stop before acknowledging");
     assert_eq!(
         engine.append(&operation(50).unwrap()).unwrap(),
         Admission::Duplicate
@@ -173,13 +197,12 @@ fn process_dies_after_durable_append_before_ack() {
 
 #[test]
 fn conflicts_survive_in_both_orders() {
-    for pair in [
-        [operation(70).unwrap(), disputed().unwrap()],
-        [disputed().unwrap(), operation(70).unwrap()],
-    ] {
+    let original = operation(70).unwrap();
+    let conflict = disputed().unwrap();
+    for pair in [[&original, &conflict], [&conflict, &original]] {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::open(dir.path()).unwrap();
-        let [a, b] = pair.each_ref().map(|op| encode_op(op).unwrap());
+        let [a, b] = pair.map(|op| encode_op(op).unwrap());
         assert_eq!(engine.append_encoded(&a).unwrap(), Admission::Accepted);
         let revision = engine.queries().unwrap().index().revision();
         assert_eq!(engine.append_encoded(&b).unwrap(), Admission::Conflict);
@@ -193,8 +216,12 @@ fn conflicts_survive_in_both_orders() {
         );
         let changes = q.index().changes_since(&revision, 1).unwrap().unwrap();
         assert_eq!(
-            changes.changes.iter().map(|c| c.kind).collect::<Vec<_>>(),
-            [editchain_engine::queries::IndexChangeKind::Removed]
+            changes
+                .changes
+                .iter()
+                .map(|c| (c.operation, c.kind))
+                .collect::<Vec<_>>(),
+            [(id(70), editchain_engine::queries::IndexChangeKind::Removed)]
         );
         let mut actual = q
             .record_variants(id(70))
@@ -272,6 +299,19 @@ fn link_is_bidirectional_to_find_but_directional_to_read() {
             )
         );
     }
+    let correction = q
+        .relationships(Some(EntityRef::Operation(id(120))), PageRequest::default())
+        .unwrap();
+    assert!(
+        correction
+            .items
+            .iter()
+            .any(|edge| edge.record_ref.operation == id(120)
+                && edge.source == EntityRef::Operation(id(120))
+                && edge.target == EntityRef::Operation(id(20))
+                && edge.kind == RelationshipKind::Recorded("annotates".into())),
+        "the correction must still cite the original proposal"
+    );
     for n in [40, 120] {
         assert_eq!(
             found(q.operation_meta(id(n)).unwrap())

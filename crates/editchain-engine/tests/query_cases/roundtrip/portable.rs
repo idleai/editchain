@@ -14,7 +14,9 @@ fn frozen_records_preserve_exact_encodings_and_hashes() {
         .into_iter()
         .chain([10, 120, 130])
         .map(|n| operation(n).unwrap())
-        .chain([disputed().unwrap()]);
+        .chain([disputed().unwrap()])
+        .collect::<Vec<_>>();
+    assert_eq!(inputs.len(), expected.len());
     for (bytes, op) in inputs.iter().zip(expected) {
         assert_eq!(decode_op(bytes).unwrap(), op);
         assert_eq!(&encode_op(&op).unwrap(), bytes);
@@ -45,6 +47,7 @@ fn replay_twice_into_a_different_directory_then_rebuild() {
     assert_eq!(archive, frozen().unwrap());
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path()).unwrap();
+    let inputs = archive.iter().map(Vec::as_slice).collect::<Vec<_>>();
     for replay in [false, true] {
         for bytes in [BASE, LEFT, RIGHT, NEW, LATE] {
             assert_eq!(
@@ -55,10 +58,14 @@ fn replay_twice_into_a_different_directory_then_rebuild() {
         let result = engine
             .writer()
             .unwrap()
-            .append_encoded_batch(&archive.iter().map(Vec::as_slice).collect::<Vec<_>>())
+            .append_encoded_batch(&inputs)
             .unwrap();
         if replay {
-            assert_eq!(result, vec![Admission::Duplicate; 14]);
+            assert_eq!(result, vec![Admission::Duplicate; inputs.len()]);
+        } else {
+            let (conflict, accepted) = result.split_last().unwrap();
+            assert_eq!(accepted, [Admission::Accepted; 13]);
+            assert_eq!(*conflict, Admission::Conflict);
         }
     }
     let stats = engine.snapshot().unwrap().stats();
@@ -89,7 +96,20 @@ fn replay_twice_into_a_different_directory_then_rebuild() {
         after = page.next_after;
     }
     assert_eq!(after, None);
-    assert_eq!(q.record_variants(id(70)).unwrap().len(), 2);
+    for reader in [&q, &original] {
+        let mut variants = reader
+            .record_variants(id(70))
+            .unwrap()
+            .into_iter()
+            .map(|v| v.encoded)
+            .collect::<Vec<_>>();
+        variants.sort();
+        let mut expected = [operation(70).unwrap(), disputed().unwrap()]
+            .each_ref()
+            .map(|op| encode_op(op).unwrap());
+        expected.sort();
+        assert_eq!(variants, expected);
+    }
     let missing = q
         .history(None, PageRequest::default())
         .unwrap()
