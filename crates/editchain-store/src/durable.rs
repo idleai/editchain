@@ -127,35 +127,50 @@ fn publish_new_with(
 
 /// Create a directory hierarchy and persist its directory entries.
 ///
-/// On Unix, sync the ancestry even on retry. On Windows, flush the leaf
-/// and each directory whose child was created, without requiring write
-/// access to unrelated ancestors such as the drive root.
+/// Retry directory sync even when creation already succeeded. On Windows,
+/// an existing, non-writable ancestor bounds the writable hierarchy.
 ///
 /// # Errors
 /// Returns creation, canonicalization or directory synchronization errors.
 pub fn create_dir_all(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
-        let absolute = std::path::absolute(path)?;
-        let mut parents = Vec::new();
-        for directory in absolute.ancestors() {
-            if directory.try_exists()? {
-                break;
-            }
-            parents.push(parent(directory)?);
-        }
-        fs::create_dir_all(&absolute)?;
-        sync_dir(&absolute)?;
-        for directory in parents {
-            sync_dir(directory)?;
-        }
-        Ok(())
+        create_windows_tree(path, |_directory, file| file.sync_all())
     }
     #[cfg(not(windows))]
     {
         fs::create_dir_all(path)?;
         sync_directory_tree(path)
     }
+}
+
+#[cfg(windows)]
+fn create_windows_tree(
+    path: &Path,
+    flush: impl Fn(&Path, &fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let absolute = std::path::absolute(path)?;
+    let mut existing = absolute.as_path();
+    while !existing.try_exists()? {
+        existing = parent(existing)?;
+    }
+    fs::create_dir_all(&absolute)?;
+    for directory in absolute.ancestors() {
+        // The leaf and every directory that gained a child must be writable.
+        // Above that boundary, retry prior flushes until the first ACL boundary.
+        let file = match open_directory(directory) {
+            Err(error)
+                if error.kind() == io::ErrorKind::PermissionDenied
+                    && directory != existing
+                    && existing.starts_with(directory) =>
+            {
+                break
+            }
+            file => file?,
+        };
+        flush(directory, &file)?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -200,6 +215,11 @@ pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
+    open_directory(path)?.sync_all()
+}
+
+#[cfg(windows)]
+fn open_directory(path: &Path) -> io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
     // FlushFileBuffers requires GENERIC_WRITE. BACKUP_SEMANTICS allows
     // opening the directory itself with the caller's normal permissions.
@@ -207,8 +227,7 @@ pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     fs::OpenOptions::new()
         .write(true)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)?
-        .sync_all()
+        .open(path)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -273,6 +292,32 @@ impl Drop for TemporaryFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn retry_flushes_existing_parent_after_nested_directory_creation_failed_to_sync() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("history");
+        let leaf = parent.join("nested");
+        let failed = create_windows_tree(&leaf, |directory, file| {
+            if directory == parent {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            file.sync_all()
+        });
+        assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(leaf.is_dir(), "retry sees the entire tree already present");
+        let retried = std::cell::Cell::new(false);
+        create_windows_tree(&leaf, |directory, file| {
+            file.sync_all()?;
+            if directory == parent {
+                retried.set(true);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(retried.get(), "the failed parent flush must be retried");
+    }
 
     #[test]
     fn concurrent_metadata_replacement_never_shares_a_temporary_file() {

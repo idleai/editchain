@@ -616,9 +616,22 @@ mod tests {
                     bytes.len().saturating_sub(1)
                 };
                 file.write_all(bytes.get(..cut).unwrap())?;
-                Err(io::Error::other("injected write/sync failure"))
+                Err(if complete {
+                    io::Error::other("injected sync failure")
+                } else {
+                    io::ErrorKind::StorageFull.into()
+                })
             });
-            assert!(error.is_err(), "failed persistence cannot be acknowledged");
+            let expected = if complete {
+                io::ErrorKind::Other
+            } else {
+                io::ErrorKind::StorageFull
+            };
+            assert_eq!(
+                error.unwrap_err().kind(),
+                expected,
+                "failed persistence cannot be acknowledged"
+            );
             let path = dir.path().join("000000.eclog");
             let retained = fs::read(&path).unwrap();
             store.append_record(91, b"after failure").unwrap();

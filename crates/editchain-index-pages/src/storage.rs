@@ -137,27 +137,24 @@ impl Storage {
     /// A failed rename leaves the previous root intact. If directory sync
     /// fails after rename, reopen to check which root is visible before retrying.
     pub fn commit<T: Serialize, U: DeserializeOwned>(self: &Rc<Self>, value: &T) -> io::Result<U> {
+        self.commit_with(value, write_root, sync_directory)
+    }
+
+    fn commit_with<T: Serialize, U: DeserializeOwned>(
+        self: &Rc<Self>,
+        value: &T,
+        write: impl FnOnce(&mut File, &Address) -> io::Result<()>,
+        sync: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<U> {
         let address = with_storage(self, || self.write(value))?;
         self.writer.borrow_mut().flush()?;
         self.writer.borrow().get_ref().sync_data()?;
         let mut file = File::create(self.root.join("root.next"))?;
-        ciborium::into_writer(&address, &mut file).map_err(io::Error::other)?;
+        write(&mut file, &address)?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(self.root.join("root.next"), self.root.join("root"))?;
-        #[cfg(unix)]
-        File::open(&self.root)?.sync_all()?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt as _;
-            // Flush the renamed entry with a writable directory handle.
-            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-            OpenOptions::new()
-                .write(true)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-                .open(&self.root)?
-                .sync_all()?;
-        }
+        sync(&self.root)?;
         with_storage(self, || self.read(address))
     }
 
@@ -175,6 +172,30 @@ impl Storage {
     }
 }
 
+fn write_root(file: &mut File, address: &Address) -> io::Result<()> {
+    ciborium::into_writer(address, file).map_err(|error| match error {
+        ciborium::ser::Error::Io(error) => error,
+        ciborium::ser::Error::Value(message) => io::Error::other(message),
+    })
+}
+
+fn sync_directory(root: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(root)?.sync_all()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // Flush the renamed entry with a writable directory handle.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(root)?
+            .sync_all()?;
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 struct Lock(File);
 
@@ -189,6 +210,57 @@ impl Drop for Lock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_root_write_on_full_disk_keeps_previous_checkpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = Storage::open(directory.path()).unwrap();
+        assert_eq!(storage.commit::<_, u64>(&1_u64).unwrap(), 1);
+        let error = storage
+            .commit_with::<_, u64>(
+                &2_u64,
+                |file, _address| {
+                    file.write_all(b"partial")?;
+                    Err(io::ErrorKind::StorageFull.into())
+                },
+                sync_directory,
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        drop(storage);
+
+        let reopened = Storage::open(directory.path()).unwrap();
+        assert_eq!(reopened.load::<u64>().unwrap(), 1);
+        assert_eq!(reopened.commit::<_, u64>(&2_u64).unwrap(), 2);
+        assert_eq!(reopened.load::<u64>().unwrap(), 2);
+    }
+
+    #[test]
+    fn failed_directory_flush_after_rename_can_be_retried_after_reopen() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = Storage::open(directory.path()).unwrap();
+        assert_eq!(storage.commit::<_, u64>(&1_u64).unwrap(), 1);
+        let error = storage
+            .commit_with::<_, u64>(&2_u64, write_root, |_root| {
+                Err(io::Error::other("injected directory sync failure"))
+            })
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        drop(storage);
+
+        // The rename succeeded even though the caller got no acknowledgment.
+        let reopened = Storage::open(directory.path()).unwrap();
+        assert_eq!(reopened.load::<u64>().unwrap(), 2);
+        assert_eq!(reopened.commit::<_, u64>(&2_u64).unwrap(), 2);
+        drop(reopened);
+        assert_eq!(
+            Storage::open(directory.path())
+                .unwrap()
+                .load::<u64>()
+                .unwrap(),
+            2
+        );
+    }
 
     #[cfg(windows)]
     #[test]
