@@ -26,3 +26,19 @@ cases=crates/editchain-engine/tests/query_cases
 git archive 9090ed4024c398b6234a48abf4c8bafb580fb992 "$cases/roundtrip" "$cases/mod.rs" | tar -x -C "$old"
 (cd "$old" && cargo test --locked -p editchain-engine --test queries roundtrip)
 ```
+
+## Revision reads and recovery
+
+Run `cargo test --locked -p editchain-engine --test queries roundtrip::files`.
+The [revision tests](files.rs) follow both edits of path 42 from their common
+base 80. For revisions 90 and 100, `needle` occupies bytes [6, 12) in each
+result. Replacing [13, 14) changes the left branch into the right one.
+Revision 110 has a recorded result whose blob is missing. Revision 130 edits
+the left branch without changing either historical result.
+
+The [recovery tests](files/recovery.rs) save a hit across an interrupted
+index rebuild, then verify the original record and bytes after reopening.
+They also cover missing comparison sides, warm reads after blob damage,
+literal Unicode and CRLF offsets, and the first match in each field of a
+large file. A diff can start inside a UTF-8 character. Apply its ranges to
+bytes before decoding text.

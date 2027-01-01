@@ -159,6 +159,7 @@ fn complete() -> io::Result<(tempfile::TempDir, Engine)> {
 }
 
 mod admission;
+mod files;
 mod portable;
 mod scan;
 
