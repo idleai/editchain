@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.13](https://github.com/idleai/editchain/compare/editchain-engine-v0.1.12...editchain-engine-v0.1.13) - 2027-01-01
+
+### Other
+
+- *(engine)* verify revision reads, search byte ranges and branch comparisons ([#61](https://github.com/idleai/editchain/pull/61))
+
 ## [0.1.12](https://github.com/idleai/editchain/compare/editchain-engine-v0.1.11...editchain-engine-v0.1.12) - 2027-01-01
 
 ### Other

@@ -15,9 +15,9 @@ workspace = true
 
 [dependencies]
 getrandom = "0.4"
-editchain-core = { registry = "idle-editchain", version = "0.1.12", path = "../editchain-core" }
-editchain-store = { registry = "idle-editchain", version = "0.1.12", path = "../editchain-store" }
-editchain-index-pages = { registry = "idle-editchain", version = "0.1.12", path = "../editchain-index-pages" }
+editchain-core = { registry = "idle-editchain", version = "0.1.13", path = "../editchain-core" }
+editchain-store = { registry = "idle-editchain", version = "0.1.13", path = "../editchain-store" }
+editchain-index-pages = { registry = "idle-editchain", version = "0.1.13", path = "../editchain-index-pages" }
 serde = { workspace = true, features = ["rc"] }
 
 [dev-dependencies]
